@@ -61,25 +61,27 @@ test("an unbalanced transaction is rejected before it touches the database", asy
   );
 });
 
-test("posted ledger entries cannot be updated (I2 is a schema-level absence of an UPDATE path)", async () => {
+test("posted ledger rows cannot be updated or deleted (I2)", async () => {
   const tenantId = await createTenant();
   const accountA = await createAccount(tenantId);
-  await fundAccount(tenantId, accountA, "10.00");
   const accountB = await createAccount(tenantId);
+  await fundAccount(tenantId, accountA, "10.00");
 
-  const posted = await postTransaction({
-    tenantId,
-    type: "payment",
-    currency: "USD",
-    entries: [
-      { accountId: accountA, direction: "debit", amount: "10.00", currency: "USD" },
-      { accountId: accountB, direction: "credit", amount: "10.00", currency: "USD" },
-    ],
-  });
+  const posted = await pay(tenantId, accountA, accountB, "10.00");
 
-  // There is no updateLedgerEntry use case in src/ledger — this test just
-  // documents the invariant. A correction must be a new reversal transaction.
-  assert.ok(posted.transactionId);
+  for (const sql of [
+    "UPDATE ledger_entries SET amount = 1 WHERE transaction_id = $1",
+    "DELETE FROM ledger_entries WHERE transaction_id = $1",
+    "UPDATE ledger_transactions SET reference = 'x' WHERE transaction_id = $1",
+    "DELETE FROM ledger_transactions WHERE transaction_id = $1",
+  ]) {
+    await assert.rejects(
+      () => getPool().query(sql, [posted.transactionId]),
+      /ledger is immutable/
+    );
+  }
+
+  assert.equal((await getBalance(accountB)).posted, "10.0000");
 });
 
 // I3: available balance cannot become negative.
