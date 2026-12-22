@@ -34,3 +34,10 @@ export class CurrencyMismatchError extends Error {
     this.name = "CurrencyMismatchError";
   }
 }
+
+export class IdempotencyConflictError extends Error {
+  constructor(key: string) {
+    super(`Idempotency key reused with a different request: ${key}`);
+    this.name = "IdempotencyConflictError";
+  }
+}

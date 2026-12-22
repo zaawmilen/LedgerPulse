@@ -27,6 +27,14 @@ import { getBalance } from "./getBalance";
 export async function postTransaction(
   input: PostTransactionInput
 ): Promise<PostedTransaction> {
+  return withTransaction((client) => postTransactionWith(client, input));
+}
+
+/** postTransaction inside a transaction the caller already owns. */
+export async function postTransactionWith(
+  client: PoolClient,
+  input: PostTransactionInput
+): Promise<PostedTransaction> {
   if (input.entries.length < 2) {
     throw new EmptyTransactionError();
   }
@@ -48,68 +56,66 @@ export async function postTransaction(
     );
   }
 
-  return withTransaction(async (client) => {
-    const accounts = await lockAccountsInOrder(
-      client,
-      input.entries.map((e) => e.accountId)
-    );
-    assertAccountsMatch(input, accounts);
-    // Must run after the locks, so no concurrent posting or hold can change
-    // the balance between this check and the commit (I3).
-    await assertSufficientFunds(client, input.entries);
+  const accounts = await lockAccountsInOrder(
+    client,
+    input.entries.map((e) => e.accountId)
+  );
+  assertAccountsMatch(input, accounts);
+  // Must run after the locks, so no concurrent posting or hold can change
+  // the balance between this check and the commit (I3).
+  await assertSufficientFunds(client, input.entries);
 
-    const txResult = await client.query(
-      `INSERT INTO ledger_transactions
-         (tenant_id, type, reference, reverses_transaction_id, currency)
+  const txResult = await client.query(
+    `INSERT INTO ledger_transactions
+       (tenant_id, type, reference, reverses_transaction_id, currency)
+     VALUES ($1, $2, $3, $4, $5)
+     RETURNING transaction_id, tenant_id, type, currency, posted_at`,
+    [
+      input.tenantId,
+      input.type,
+      input.reference ?? null,
+      input.reversesTransactionId ?? null,
+      input.currency,
+    ]
+  );
+  const tx = txResult.rows[0];
+
+  const entries = [];
+  for (const entry of input.entries) {
+    const entryResult = await client.query(
+      `INSERT INTO ledger_entries
+         (transaction_id, account_id, direction, amount, currency)
        VALUES ($1, $2, $3, $4, $5)
-       RETURNING transaction_id, tenant_id, type, currency, posted_at`,
+       RETURNING entry_id`,
       [
-        input.tenantId,
-        input.type,
-        input.reference ?? null,
-        input.reversesTransactionId ?? null,
-        input.currency,
+        tx.transaction_id,
+        entry.accountId,
+        entry.direction,
+        entry.amount,
+        entry.currency,
       ]
     );
-    const tx = txResult.rows[0];
+    entries.push({ ...entry, entryId: entryResult.rows[0].entry_id });
+  }
 
-    const entries = [];
-    for (const entry of input.entries) {
-      const entryResult = await client.query(
-        `INSERT INTO ledger_entries
-           (transaction_id, account_id, direction, amount, currency)
-         VALUES ($1, $2, $3, $4, $5)
-         RETURNING entry_id`,
-        [
-          tx.transaction_id,
-          entry.accountId,
-          entry.direction,
-          entry.amount,
-          entry.currency,
-        ]
-      );
-      entries.push({ ...entry, entryId: entryResult.rows[0].entry_id });
-    }
+  // Same transaction as the entries: both commit or neither does.
+  await client.query(
+    `INSERT INTO outbox_events (tenant_id, event_type, payload)
+     VALUES ($1, 'transaction.posted', $2)`,
+    [
+      tx.tenant_id,
+      JSON.stringify({ transactionId: tx.transaction_id, currency: tx.currency }),
+    ]
+  );
 
-    // Same transaction as the entries: both commit or neither does.
-    await client.query(
-      `INSERT INTO outbox_events (tenant_id, event_type, payload)
-       VALUES ($1, 'transaction.posted', $2)`,
-      [
-        tx.tenant_id,
-        JSON.stringify({ transactionId: tx.transaction_id, currency: tx.currency }),
-      ]
-    );
-
-    return {
-      transactionId: tx.transaction_id,
-      tenantId: tx.tenant_id,
-      type: tx.type,
-      currency: tx.currency,
-      postedAt: tx.posted_at,
-      entries,
-    };
-  });
+  return {
+    transactionId: tx.transaction_id,
+    tenantId: tx.tenant_id,
+    type: tx.type,
+    currency: tx.currency,
+    postedAt: tx.posted_at,
+    entries,
+  };
 }
 
 /**

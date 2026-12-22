@@ -4,7 +4,9 @@ export interface OutboxEvent {
   eventId: string;
   tenantId: string;
   eventType: string;
-  payload: { transactionId: string; currency: string };
+  // Shape depends on eventType: a ledger event or a rail message.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  payload: any;
 }
 
 export type Send = (events: OutboxEvent[]) => Promise<void>;
