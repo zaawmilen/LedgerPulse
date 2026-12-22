@@ -15,9 +15,15 @@ export function toScaled(amount: string): bigint {
 }
 
 export function fromScaled(scaled: bigint): string {
-  const whole = scaled / SCALE;
-  const frac = scaled % SCALE;
-  return `${whole}.${frac.toString().padStart(4, "0")}`;
+  const sign = scaled < 0n ? "-" : "";
+  const abs = scaled < 0n ? -scaled : scaled;
+  return `${sign}${abs / SCALE}.${(abs % SCALE).toString().padStart(4, "0")}`;
+}
+
+/** For values read back from the database (balances), which may be negative.
+ * Caller input still goes through toScaled, which rejects negatives. */
+export function toScaledSigned(amount: string): bigint {
+  return amount.startsWith("-") ? -toScaled(amount.slice(1)) : toScaled(amount);
 }
 
 export function sumScaled(amounts: string[]): bigint {

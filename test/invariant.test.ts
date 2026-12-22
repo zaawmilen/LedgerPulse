@@ -1,15 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { postTransaction } from "../src/ledger/postTransaction";
-import { UnbalancedTransactionError } from "../src/ledger/errors";
-import { createTenant, createAccount } from "./helpers/fixtures";
+import { InsufficientFundsError, UnbalancedTransactionError } from "../src/ledger/errors";
+import { createTenant, createAccount, fundAccount } from "./helpers/fixtures";
 import { getPool } from "../src/db/pool";
+import { createHold } from "../src/ledger/createHold";
+import { getBalance } from "../src/ledger/getBalance";
 
 // I1: Every POSTED transaction has sum(debits) = sum(credits).
 
 test("a posted transaction is always balanced", async () => {
   const tenantId = await createTenant();
   const accountA = await createAccount(tenantId);
+  await fundAccount(tenantId, accountA, "100.00");
   const accountB = await createAccount(tenantId);
 
   const posted = await postTransaction({
@@ -56,6 +59,7 @@ test("an unbalanced transaction is rejected before it touches the database", asy
 test("posted ledger entries cannot be updated (I2 is a schema-level absence of an UPDATE path)", async () => {
   const tenantId = await createTenant();
   const accountA = await createAccount(tenantId);
+  await fundAccount(tenantId, accountA, "10.00");
   const accountB = await createAccount(tenantId);
 
   const posted = await postTransaction({
@@ -71,4 +75,46 @@ test("posted ledger entries cannot be updated (I2 is a schema-level absence of a
   // There is no updateLedgerEntry use case in src/ledger — this test just
   // documents the invariant. A correction must be a new reversal transaction.
   assert.ok(posted.transactionId);
+});
+
+// I3: available balance cannot become negative.
+
+function pay(tenantId: string, from: string, to: string, amount: string) {
+  return postTransaction({
+    tenantId,
+    type: "payment",
+    currency: "USD",
+    entries: [
+      { accountId: from, direction: "debit", amount, currency: "USD" },
+      { accountId: to, direction: "credit", amount, currency: "USD" },
+    ],
+  });
+}
+
+test("a posting cannot spend held or missing funds (I3)", async () => {
+  const tenantId = await createTenant();
+  const from = await createAccount(tenantId);
+  const to = await createAccount(tenantId);
+  await fundAccount(tenantId, from, "100.00");
+  await createHold({ accountId: from, amount: "80.00" });
+
+  await assert.rejects(() => pay(tenantId, from, to, "20.01"), InsufficientFundsError);
+  await pay(tenantId, from, to, "20.00");
+
+  assert.equal((await getBalance(from)).available, "0.0000");
+});
+
+test("two simultaneous payments cannot together overdraw an account (I3)", async () => {
+  const tenantId = await createTenant();
+  const from = await createAccount(tenantId);
+  const to = await createAccount(tenantId);
+  await fundAccount(tenantId, from, "100.00");
+
+  const results = await Promise.allSettled([
+    pay(tenantId, from, to, "70.00"),
+    pay(tenantId, from, to, "70.00"),
+  ]);
+
+  assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
+  assert.equal((await getBalance(from)).posted, "30.0000");
 });

@@ -1,8 +1,13 @@
 import { PoolClient } from "pg";
 import { withTransaction } from "../db/pool";
-import { sumScaled } from "../domain/money";
+import { sumScaled, toScaled, toScaledSigned } from "../domain/money";
 import { PostTransactionInput, PostedTransaction } from "../domain/types";
-import { EmptyTransactionError, UnbalancedTransactionError } from "./errors";
+import {
+  EmptyTransactionError,
+  InsufficientFundsError,
+  UnbalancedTransactionError,
+} from "./errors";
+import { getBalance } from "./getBalance";
 
 /**
  * Atomically posts a balanced double-entry ledger transaction.
@@ -43,6 +48,9 @@ export async function postTransaction(
 
   return withTransaction(async (client) => {
     await lockAccountsInOrder(client, input.entries.map((e) => e.accountId));
+    // Must run after the locks, so no concurrent posting or hold can change
+    // the balance between this check and the commit (I3).
+    await assertSufficientFunds(client, input.entries);
 
     const txResult = await client.query(
       `INSERT INTO ledger_transactions
@@ -108,4 +116,32 @@ async function lockAccountsInOrder(
      FOR UPDATE`,
     [uniqueSorted]
   );
+}
+
+/** Rejects the posting if it would take any account's available balance
+ * (posted minus active holds) below zero, unless the account allows it. */
+async function assertSufficientFunds(
+  client: PoolClient,
+  entries: PostTransactionInput["entries"]
+): Promise<void> {
+  const netDebits = new Map<string, bigint>();
+  for (const e of entries) {
+    const signed = e.direction === "debit" ? toScaled(e.amount) : -toScaled(e.amount);
+    netDebits.set(e.accountId, (netDebits.get(e.accountId) ?? 0n) + signed);
+  }
+
+  for (const [accountId, netDebit] of netDebits) {
+    if (netDebit <= 0n) continue;
+
+    const { rows } = await client.query(
+      `SELECT allow_negative FROM accounts WHERE account_id = $1`,
+      [accountId]
+    );
+    if (rows[0]?.allow_negative) continue;
+
+    const { available } = await getBalance(accountId, client);
+    if (netDebit > toScaledSigned(available)) {
+      throw new InsufficientFundsError(accountId);
+    }
+  }
 }
