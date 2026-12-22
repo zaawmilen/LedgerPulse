@@ -1,6 +1,6 @@
 import { PoolClient, Pool } from "pg";
 import { getPool } from "../db/pool";
-import { fromScaled, toScaled } from "../domain/money";
+import { fromScaled, toScaled, toScaledSigned } from "../domain/money";
 
 export interface AccountBalance {
   accountId: string;
@@ -39,7 +39,7 @@ export async function getBalance(
     [accountId]
   );
 
-  const posted = toScaled(String(postedResult.rows[0].net));
+  const posted = toScaledSigned(String(postedResult.rows[0].net));
   const held = toScaled(String(heldResult.rows[0].held));
 
   return {

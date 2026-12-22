@@ -1,6 +1,6 @@
 import { withTransaction } from "../db/pool";
 import { getBalance } from "./getBalance";
-import { toScaled } from "../domain/money";
+import { toScaled, toScaledSigned } from "../domain/money";
 import { InsufficientFundsError } from "./errors";
 
 export interface CreateHoldInput {
@@ -35,7 +35,7 @@ export async function createHold(input: CreateHoldInput): Promise<CreatedHold> {
     );
 
     const balance = await getBalance(input.accountId, client);
-    const available = toScaled(balance.available);
+    const available = toScaledSigned(balance.available);
     const requested = toScaled(input.amount);
 
     if (requested > available) {

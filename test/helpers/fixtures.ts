@@ -11,12 +11,14 @@ export async function createTenant(): Promise<string> {
 
 export async function createAccount(
   tenantId: string,
-  currency = "USD"
+  currency = "USD",
+  allowNegative = false
 ): Promise<string> {
   const pool = getPool();
   const result = await pool.query(
-    `INSERT INTO accounts (tenant_id, currency) VALUES ($1, $2) RETURNING account_id`,
-    [tenantId, currency]
+    `INSERT INTO accounts (tenant_id, currency, allow_negative)
+     VALUES ($1, $2, $3) RETURNING account_id`,
+    [tenantId, currency, allowNegative]
   );
   return result.rows[0].account_id;
 }
@@ -30,7 +32,7 @@ export async function fundAccount(
   currency = "USD"
 ): Promise<void> {
   const { postTransaction } = await import("../../src/ledger/postTransaction");
-  const fundingAccountId = await createAccount(tenantId, currency);
+  const fundingAccountId = await createAccount(tenantId, currency, true);
   await postTransaction({
     tenantId,
     type: "payment",
