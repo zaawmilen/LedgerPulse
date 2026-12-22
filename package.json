@@ -11,9 +11,12 @@
     "publisher": "node -r ts-node/register/transpile-only scripts/publisher.ts",
     "consumer": "node -r ts-node/register/transpile-only scripts/consumer.ts",
     "demo:payment": "node -r ts-node/register/transpile-only scripts/demo-payment.ts",
+    "bank-b": "node -r ts-node/register/transpile-only scripts/bank-b.ts",
+    "settle": "node -r ts-node/register/transpile-only scripts/settle.ts",
+    "demo:instant": "node -r ts-node/register/transpile-only scripts/demo-instant.ts",
     "build": "tsc -p tsconfig.json",
     "migrate": "node -r ts-node/register/transpile-only scripts/migrate.ts",
-    "test": "node --test --require ts-node/register/transpile-only test/invariant.test.ts test/concurrency.test.ts test/outbox.test.ts",
+    "test": "node --test --require ts-node/register/transpile-only test/invariant.test.ts test/concurrency.test.ts test/outbox.test.ts test/instant.test.ts",
     "test:invariant": "node --test --require ts-node/register/transpile-only test/invariant.test.ts",
     "test:concurrency": "node --test --require ts-node/register/transpile-only test/concurrency.test.ts",
     "lint": "tsc -p tsconfig.json --noEmit"

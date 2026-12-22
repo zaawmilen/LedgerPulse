@@ -1,3 +1,4 @@
+import { PoolClient } from "pg";
 import { withTransaction } from "../db/pool";
 import { getBalance } from "./getBalance";
 import { toScaled, toScaledSigned } from "../domain/money";
@@ -28,27 +29,39 @@ export interface CreatedHold {
  * transaction commits or rolls back, and it sees the first hold's effect.
  */
 export async function createHold(input: CreateHoldInput): Promise<CreatedHold> {
-  return withTransaction(async (client) => {
-    await client.query(
-      `SELECT account_id FROM accounts WHERE account_id = $1 FOR UPDATE`,
-      [input.accountId]
-    );
+  return withTransaction((client) => createHoldWith(client, input));
+}
 
-    const balance = await getBalance(input.accountId, client);
-    const available = toScaledSigned(balance.available);
-    const requested = toScaled(input.amount);
+/** createHold inside a transaction the caller already owns. */
+export async function createHoldWith(
+  client: PoolClient,
+  input: CreateHoldInput
+): Promise<CreatedHold> {
+  await client.query(
+    `SELECT account_id FROM accounts WHERE account_id = $1 FOR UPDATE`,
+    [input.accountId]
+  );
 
-    if (requested > available) {
-      throw new InsufficientFundsError(input.accountId);
-    }
+  const balance = await getBalance(input.accountId, client);
+  const available = toScaledSigned(balance.available);
+  const requested = toScaled(input.amount);
 
-    const result = await client.query(
-      `INSERT INTO holds (account_id, amount, reference)
-       VALUES ($1, $2, $3)
-       RETURNING hold_id, account_id, amount, status`,
-      [input.accountId, input.amount, input.reference ?? null]
-    );
+  if (requested > available) {
+    throw new InsufficientFundsError(input.accountId);
+  }
 
-    return result.rows[0];
-  });
+  const result = await client.query(
+    `INSERT INTO holds (account_id, amount, reference)
+     VALUES ($1, $2, $3)
+     RETURNING hold_id, account_id, amount, status`,
+    [input.accountId, input.amount, input.reference ?? null]
+  );
+
+  const row = result.rows[0];
+  return {
+    holdId: row.hold_id,
+    accountId: row.account_id,
+    amount: row.amount,
+    status: row.status,
+  };
 }
