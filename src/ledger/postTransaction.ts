@@ -20,7 +20,7 @@ import { getBalance } from "./getBalance";
  *      (sorted) order, so two concurrent postings against overlapping
  *      accounts can never deadlock each other.
  *   3. Insert the transaction header, then each entry.
- *   4. (Week 5) Insert the outbox event in the same transaction.
+ *   4. Insert the outbox event in the same transaction.
  *   5. Commit. Posted entries are never updated (I2) — corrections are new
  *      reversal transactions.
  */
@@ -91,8 +91,15 @@ export async function postTransaction(
       entries.push({ ...entry, entryId: entryResult.rows[0].entry_id });
     }
 
-    // TODO(Week 5): insert the matching outbox_events row here, in this same
-    // transaction, so the ledger write and the event are atomic (ADR-006).
+    // Same transaction as the entries: both commit or neither does.
+    await client.query(
+      `INSERT INTO outbox_events (tenant_id, event_type, payload)
+       VALUES ($1, 'transaction.posted', $2)`,
+      [
+        tx.tenant_id,
+        JSON.stringify({ transactionId: tx.transaction_id, currency: tx.currency }),
+      ]
+    );
 
     return {
       transactionId: tx.transaction_id,
