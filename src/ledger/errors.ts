@@ -18,3 +18,19 @@ export class InsufficientFundsError extends Error {
     this.name = "InsufficientFundsError";
   }
 }
+
+export class AccountNotFoundError extends Error {
+  constructor(accountId: string) {
+    // Same message for "does not exist" and "belongs to another tenant", so
+    // one tenant cannot probe for another's account ids.
+    super(`Account not found for this tenant: ${accountId}`);
+    this.name = "AccountNotFoundError";
+  }
+}
+
+export class CurrencyMismatchError extends Error {
+  constructor(accountId: string, expected: string, actual: string) {
+    super(`Currency mismatch on account ${accountId}: expected ${expected}, got ${actual}`);
+    this.name = "CurrencyMismatchError";
+  }
+}

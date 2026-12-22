@@ -1,7 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { postTransaction } from "../src/ledger/postTransaction";
-import { InsufficientFundsError, UnbalancedTransactionError } from "../src/ledger/errors";
+import {
+  AccountNotFoundError,
+  CurrencyMismatchError,
+  InsufficientFundsError,
+  UnbalancedTransactionError,
+} from "../src/ledger/errors";
 import { createTenant, createAccount, fundAccount } from "./helpers/fixtures";
 import { getPool } from "../src/db/pool";
 import { createHold } from "../src/ledger/createHold";
@@ -117,4 +122,26 @@ test("two simultaneous payments cannot together overdraw an account (I3)", async
 
   assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
   assert.equal((await getBalance(from)).posted, "30.0000");
+});
+
+test("money cannot move between tenants", async () => {
+  const tenantId = await createTenant();
+  const otherTenantId = await createTenant();
+  const from = await createAccount(tenantId);
+  const outsider = await createAccount(otherTenantId);
+  await fundAccount(tenantId, from, "100.00");
+
+  await assert.rejects(() => pay(tenantId, from, outsider, "10.00"), AccountNotFoundError);
+  assert.equal((await getBalance(outsider)).posted, "0.0000");
+});
+
+test("entries must use the account's and the transaction's currency", async () => {
+  const tenantId = await createTenant();
+  const usd = await createAccount(tenantId);
+  const kes = await createAccount(tenantId, "KES");
+  await fundAccount(tenantId, usd, "100.00");
+
+  // USD transaction into a KES account
+  await assert.rejects(() => pay(tenantId, usd, kes, "10.00"), CurrencyMismatchError);
+  assert.equal((await getBalance(usd)).posted, "100.0000");
 });

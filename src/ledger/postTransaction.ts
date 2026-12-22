@@ -3,6 +3,8 @@ import { withTransaction } from "../db/pool";
 import { sumScaled, toScaled, toScaledSigned } from "../domain/money";
 import { PostTransactionInput, PostedTransaction } from "../domain/types";
 import {
+  AccountNotFoundError,
+  CurrencyMismatchError,
   EmptyTransactionError,
   InsufficientFundsError,
   UnbalancedTransactionError,
@@ -47,7 +49,11 @@ export async function postTransaction(
   }
 
   return withTransaction(async (client) => {
-    await lockAccountsInOrder(client, input.entries.map((e) => e.accountId));
+    const accounts = await lockAccountsInOrder(
+      client,
+      input.entries.map((e) => e.accountId)
+    );
+    assertAccountsMatch(input, accounts);
     // Must run after the locks, so no concurrent posting or hold can change
     // the balance between this check and the commit (I3).
     await assertSufficientFunds(client, input.entries);
@@ -107,15 +113,41 @@ export async function postTransaction(
 async function lockAccountsInOrder(
   client: PoolClient,
   accountIds: string[]
-): Promise<void> {
+): Promise<Map<string, LockedAccount>> {
   const uniqueSorted = [...new Set(accountIds)].sort();
-  await client.query(
-    `SELECT account_id FROM accounts
+  const { rows } = await client.query<LockedAccount>(
+    `SELECT account_id, tenant_id, currency FROM accounts
      WHERE account_id = ANY($1::uuid[])
      ORDER BY account_id
      FOR UPDATE`,
     [uniqueSorted]
   );
+  return new Map(rows.map((r) => [r.account_id, r]));
+}
+
+interface LockedAccount {
+  account_id: string;
+  tenant_id: string;
+  currency: string;
+}
+
+/** Every entry must hit an account owned by this tenant, in the
+ * transaction's currency. */
+function assertAccountsMatch(
+  input: PostTransactionInput,
+  accounts: Map<string, LockedAccount>
+): void {
+  for (const entry of input.entries) {
+    const account = accounts.get(entry.accountId.toLowerCase());
+    if (!account || account.tenant_id !== input.tenantId.toLowerCase()) {
+      throw new AccountNotFoundError(entry.accountId);
+    }
+    for (const currency of [entry.currency, account.currency]) {
+      if (currency !== input.currency) {
+        throw new CurrencyMismatchError(entry.accountId, input.currency, currency);
+      }
+    }
+  }
 }
 
 /** Rejects the posting if it would take any account's available balance
