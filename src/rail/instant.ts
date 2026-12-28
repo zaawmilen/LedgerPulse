@@ -129,7 +129,7 @@ export async function applyStatusReport(report: Pacs002): Promise<boolean> {
 }
 
 /** Same sorted order as postTransaction, so the two cannot deadlock. */
-async function lockAccounts(client: PoolClient, ids: string[]): Promise<void> {
+export async function lockAccounts(client: PoolClient, ids: string[]): Promise<void> {
   await client.query(
     `SELECT account_id FROM accounts WHERE account_id = ANY($1::uuid[])
      ORDER BY account_id FOR UPDATE`,
@@ -137,7 +137,7 @@ async function lockAccounts(client: PoolClient, ids: string[]): Promise<void> {
   );
 }
 
-async function assertOwnAccounts(
+export async function assertOwnAccounts(
   client: PoolClient,
   input: InstantPaymentInput
 ): Promise<void> {
