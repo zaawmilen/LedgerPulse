@@ -99,6 +99,14 @@ async function page(): Promise<string> {
       to ? `<input type="hidden" name="to" value="${to}">` : ""
     }<button>${label}</button></form>`;
 
+  const breaks = await getPool().query(
+    `SELECT b.type, coalesce(p.end_to_end_id, 'unknown payment') AS ref, b.detail
+     FROM recon_breaks b LEFT JOIN payments p USING (payment_id)
+     WHERE b.status = 'open' AND (p.tenant_id = $1 OR p.payment_id IS NULL)
+     ORDER BY b.break_id DESC LIMIT 10`,
+    [tenantId]
+  );
+
   return `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="3">
 <title>LedgerPulse console</title>
 <style>body{font:15px system-ui;max-width:860px;margin:24px auto;padding:0 12px}
@@ -113,9 +121,20 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #ddd;pad
 <p>${escape(notice)}</p>
 <h3>Instant rail</h3>
 ${button("/send", "Pay (accepted)", "BOB-001")}${button("/send", "Pay closed account", "CLOSED-002")}${button("/send", "Pay, reply lost", "SILENT-003")}${button("/duplicate", "Resend last request")}${button("/inquire", "Inquire unanswered (10s+)")}
+<h3>Plant a reconciliation fault</h3>
+${button("/send", "Amount differs", "MISMATCH-004")}${button("/send", "Extra line at Bank B", "GHOST-005")}${button("/send", "Missing at Bank B", "NOSTMT-006")}
 <h3>Batch rail</h3>
 ${button("/ach/queue", "Queue payment")}${button("/ach/run", "Run batch")}${button("/ach/return", "Return latest")}
 <p>${button("/reset", "New demo accounts")}</p>
+<h3>Reconciliation breaks</h3>
+${
+  breaks.rows.length
+    ? `<table><tr><th>Type</th><th>Reference</th><th>Detail</th></tr>${breaks.rows
+        .map((b) => `<tr><td class="bad">${escape(b.type)}</td><td>${escape(b.ref)}</td><td>${escape(b.detail)}</td></tr>`)
+        .join("")}</table>`
+    : "<p>No open breaks. (Needs the reconciliation service running.)</p>"
+}
+<h3>Payments</h3>
 <table><tr><th>Rail</th><th>Reference</th><th>To</th><th>Amount</th><th>Status</th><th>Code</th></tr>
 ${rows
   .map(
