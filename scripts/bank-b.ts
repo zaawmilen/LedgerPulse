@@ -1,5 +1,6 @@
 import { bankBReceive } from "../src/rail/bankB";
-import { ensureTopic, kafka, RAIL_REQUESTS, RAIL_RESPONSES } from "./kafka";
+import { bankBStatement } from "../src/rail/statement";
+import { BANKB_STATEMENT, ensureTopic, kafka, RAIL_REQUESTS, RAIL_RESPONSES } from "./kafka";
 
 async function main(): Promise<void> {
   await ensureTopic();
@@ -23,6 +24,13 @@ async function main(): Promise<void> {
         topic: RAIL_RESPONSES,
         messages: [{ key: reply.OrgnlMsgId, value: JSON.stringify(reply) }],
       });
+      const lines = bankBStatement(event.payload, reply);
+      if (lines.length > 0) {
+        await producer.send({
+          topic: BANKB_STATEMENT,
+          messages: lines.map((l) => ({ key: l.paymentId, value: JSON.stringify(l) })),
+        });
+      }
       console.log(`${reply.TxSts} ${reply.OrgnlEndToEndId} ${reply.StsRsnCd ?? ""}`);
     },
   });
