@@ -1,4 +1,4 @@
-import { bankBRespond } from "../src/rail/bankB";
+import { bankBReceive } from "../src/rail/bankB";
 import { ensureTopic, kafka, RAIL_REQUESTS, RAIL_RESPONSES } from "./kafka";
 
 async function main(): Promise<void> {
@@ -14,7 +14,11 @@ async function main(): Promise<void> {
     eachMessage: async ({ message }) => {
       if (!message.value) return;
       const event = JSON.parse(message.value.toString());
-      const reply = bankBRespond(event.payload);
+      const reply = bankBReceive(event.eventType, event.payload);
+      if (!reply) {
+        console.log(`no reply ${event.payload.EndToEndId}`);
+        return;
+      }
       await producer.send({
         topic: RAIL_RESPONSES,
         messages: [{ key: reply.OrgnlMsgId, value: JSON.stringify(reply) }],

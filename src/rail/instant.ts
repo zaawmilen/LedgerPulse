@@ -8,6 +8,7 @@ import {
   CurrencyMismatchError,
   IdempotencyConflictError,
 } from "../ledger/errors";
+import { failpoint } from "../failpoint";
 import { Pacs002, Pacs008 } from "./messages";
 
 export interface InstantPaymentInput {
@@ -119,6 +120,7 @@ export async function applyStatusReport(report: Pacs002): Promise<boolean> {
         { ...leg, accountId: p.clearing_account_id, direction: "credit" },
       ],
     });
+    failpoint("after-posting");
     await client.query(
       `UPDATE payments SET status = 'completed', transaction_id = $2, updated_at = now()
        WHERE payment_id = $1`,

@@ -16,3 +16,10 @@ export function bankBRespond(request: Pacs008): Pacs002 {
   }
   return { ...base, TxSts: "ACSC" };
 }
+
+/** What Bank B actually sends back. For a SILENT account it processes the
+ * payment but the first reply is lost, so only an inquiry gets an answer. */
+export function bankBReceive(eventType: string, request: Pacs008): Pacs002 | null {
+  if (request.CdtrAcct.startsWith("SILENT") && eventType !== "pacs.028") return null;
+  return bankBRespond(request);
+}
