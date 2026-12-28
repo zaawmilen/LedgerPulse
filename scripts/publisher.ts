@@ -16,8 +16,9 @@ async function main(): Promise<void> {
           key: e.tenantId,
           value: JSON.stringify(e),
         });
-        const rail = events.filter((e) => e.eventType === "pacs.008");
-        const ledger = events.filter((e) => e.eventType !== "pacs.008");
+        const isRail = (type: string) => type.startsWith("pacs.");
+        const rail = events.filter((e) => isRail(e.eventType));
+        const ledger = events.filter((e) => !isRail(e.eventType));
         await producer.sendBatch({
           topicMessages: [
             { topic: RAIL_REQUESTS, messages: rail.map(toMessage) },
