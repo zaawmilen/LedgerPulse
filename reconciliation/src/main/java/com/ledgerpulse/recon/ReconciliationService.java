@@ -70,7 +70,10 @@ public class ReconciliationService {
 
     public List<Map<String, Object>> openBreaks() {
         return jdbc.queryForList(
-                "SELECT payment_id, type, detail, detected_at FROM recon_breaks "
-                        + "WHERE status = 'open' ORDER BY break_id DESC");
+                "SELECT payment_id, type, detail, detected_at FROM recon_breaks b "
+                        + "WHERE status = 'open' AND NOT EXISTS ("
+                        + "SELECT 1 FROM approval_requests a WHERE a.status = 'approved' "
+                        + "AND a.subject = 'break:' || b.payment_id || ':' || b.type) "
+                        + "ORDER BY break_id DESC");
     }
 }

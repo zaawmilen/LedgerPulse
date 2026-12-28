@@ -34,51 +34,56 @@ export interface Payment {
  */
 export async function initiatePayment(input: InstantPaymentInput): Promise<Payment> {
   if (toScaled(input.amount) === 0n) throw new Error("Amount must be positive");
+  return withTransaction((client) => initiatePaymentWith(client, input));
+}
 
-  return withTransaction(async (client) => {
-    // Lock first. The payments insert below takes a shared lock on both
-    // accounts, and upgrading it later would deadlock concurrent payments.
-    await lockAccounts(client, [input.debtorAccountId, input.clearingAccountId]);
-    await assertOwnAccounts(client, input);
+/** initiatePayment inside a transaction the caller already owns. */
+export async function initiatePaymentWith(
+  client: PoolClient,
+  input: InstantPaymentInput
+): Promise<Payment> {
+  // Lock first. The payments insert below takes a shared lock on both
+  // accounts, and upgrading it later would deadlock concurrent payments.
+  await lockAccounts(client, [input.debtorAccountId, input.clearingAccountId]);
+  await assertOwnAccounts(client, input);
 
-    // A concurrent duplicate waits here until the first request commits.
-    const inserted = await client.query(
-      `INSERT INTO payments (tenant_id, end_to_end_id, debtor_account_id,
-         clearing_account_id, creditor_account, amount, currency)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
-       ON CONFLICT (tenant_id, end_to_end_id) DO NOTHING
-       RETURNING payment_id`,
-      [
-        input.tenantId, input.endToEndId, input.debtorAccountId,
-        input.clearingAccountId, input.creditorAccount, input.amount, input.currency,
-      ]
-    );
-    if (inserted.rowCount === 0) return existingPayment(client, input);
+  // A concurrent duplicate waits here until the first request commits.
+  const inserted = await client.query(
+    `INSERT INTO payments (tenant_id, end_to_end_id, debtor_account_id,
+       clearing_account_id, creditor_account, amount, currency)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
+     ON CONFLICT (tenant_id, end_to_end_id) DO NOTHING
+     RETURNING payment_id`,
+    [
+      input.tenantId, input.endToEndId, input.debtorAccountId,
+      input.clearingAccountId, input.creditorAccount, input.amount, input.currency,
+    ]
+  );
+  if (inserted.rowCount === 0) return existingPayment(client, input);
 
-    const paymentId: string = inserted.rows[0].payment_id;
-    const hold = await createHoldWith(client, {
-      accountId: input.debtorAccountId,
-      amount: input.amount,
-      reference: paymentId,
-    });
-    await client.query(`UPDATE payments SET hold_id = $2 WHERE payment_id = $1`, [
-      paymentId,
-      hold.holdId,
-    ]);
-
-    const message: Pacs008 = {
-      MsgId: paymentId,
-      EndToEndId: input.endToEndId,
-      IntrBkSttlmAmt: { Ccy: input.currency, value: input.amount },
-      CdtrAcct: input.creditorAccount,
-    };
-    await client.query(
-      `INSERT INTO outbox_events (tenant_id, event_type, payload)
-       VALUES ($1, 'pacs.008', $2)`,
-      [input.tenantId, JSON.stringify(message)]
-    );
-    return { paymentId, status: "pending", reasonCode: null };
+  const paymentId: string = inserted.rows[0].payment_id;
+  const hold = await createHoldWith(client, {
+    accountId: input.debtorAccountId,
+    amount: input.amount,
+    reference: paymentId,
   });
+  await client.query(`UPDATE payments SET hold_id = $2 WHERE payment_id = $1`, [
+    paymentId,
+    hold.holdId,
+  ]);
+
+  const message: Pacs008 = {
+    MsgId: paymentId,
+    EndToEndId: input.endToEndId,
+    IntrBkSttlmAmt: { Ccy: input.currency, value: input.amount },
+    CdtrAcct: input.creditorAccount,
+  };
+  await client.query(
+    `INSERT INTO outbox_events (tenant_id, event_type, payload)
+     VALUES ($1, 'pacs.008', $2)`,
+    [input.tenantId, JSON.stringify(message)]
+  );
+  return { paymentId, status: "pending", reasonCode: null };
 }
 
 /**
