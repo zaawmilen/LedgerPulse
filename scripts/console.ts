@@ -1,11 +1,12 @@
 // A small local operator console. Run publisher, bank-b and settle beside it.
 import { createServer, IncomingMessage } from "http";
+import { createOperator, decide, Outcome, proposeResolution, Rail, submitPayment } from "../src/controls/service";
 import { getPool } from "../src/db/pool";
 import { checkBooks } from "../src/ledger/checkBooks";
 import { getBalance } from "../src/ledger/getBalance";
-import { closeBatch, queueAchPayment, returnPayment, settleBatch } from "../src/rail/ach";
+import { closeBatch, returnPayment, settleBatch } from "../src/rail/ach";
 import { inquireStuckPayments } from "../src/rail/inquiry";
-import { initiatePayment, InstantPaymentInput } from "../src/rail/instant";
+import { InstantPaymentInput } from "../src/rail/instant";
 import { createAccount, createTenant, fundAccount } from "../test/helpers/fixtures";
 
 const PORT = Number(process.env.PORT ?? 3100);
@@ -16,6 +17,9 @@ let debtor = "";
 let clearing = "";
 let last: InstantPaymentInput | undefined;
 let notice = "Ready.";
+let operators: { id: string; name: string; role: string }[] = [];
+let actor = "";
+let lastRail: Rail = "instant";
 
 const escape = (v: unknown) =>
   String(v ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -26,39 +30,65 @@ async function reset(): Promise<void> {
   clearing = await createAccount(tenantId);
   await fundAccount(tenantId, debtor, "1000.00");
   last = undefined;
+  operators = [];
+  for (const [name, role] of [["Alice", "approver"], ["Bob", "approver"], ["Carol", "operator"]] as const) {
+    operators.push({ id: await createOperator(tenantId, name, role), name, role });
+  }
+  actor = operators[0]!.id;
 }
 
-function order(creditorAccount: string): InstantPaymentInput {
+function order(creditorAccount: string, amount = "25.00"): InstantPaymentInput {
   return {
     tenantId,
     debtorAccountId: debtor,
     clearingAccountId: clearing,
     creditorAccount,
-    amount: "25.00",
+    amount,
     currency: "USD",
     endToEndId: `UI-${Date.now()}`,
   };
 }
 
+function say(o: InstantPaymentInput, outcome: Outcome): string {
+  return `${o.amount} to ${o.creditorAccount}: ${outcome}.`;
+}
+
 async function act(path: string, form: URLSearchParams): Promise<string> {
   switch (path) {
+    case "/act-as": {
+      const who = operators.find((o) => o.name === form.get("name"));
+      if (!who) return "Unknown operator.";
+      actor = who.id;
+      return `Now acting as ${who.name}.`;
+    }
     case "/send": {
-      last = order(form.get("to") ?? "BOB-001");
-      await initiatePayment(last);
-      return `Sent ${last.endToEndId} to ${last.creditorAccount}.`;
+      last = order(form.get("to") ?? "BOB-001", form.get("amount") ?? "25.00");
+      lastRail = "instant";
+      return say(last, await submitPayment(lastRail, last, actor));
     }
     case "/duplicate": {
       if (!last) return "Send a payment first.";
-      const p = await initiatePayment(last);
-      return `Sent ${last.endToEndId} again: same payment, ${p.status}. No second charge.`;
+      const outcome = await submitPayment(lastRail, last, actor);
+      return `${say(last, outcome)} Same request, no second charge.`;
     }
+    case "/approve":
+    case "/reject": {
+      const decision = path === "/approve" ? "approved" : "rejected";
+      return `Request ${await decide(tenantId, form.get("id") ?? "", actor, decision)}.`;
+    }
+    case "/propose":
+      await proposeResolution(tenantId, form.get("id") ?? "", form.get("type") ?? "",
+        "Confirmed with Bank B", actor);
+      return "Resolution proposed. A different approver must decide.";
     case "/inquire": {
       const n = await inquireStuckPayments(tenantId);
       return `Asked Bank B about ${n} unanswered payment(s).`;
     }
-    case "/ach/queue":
-      await queueAchPayment(order("BOB-001"));
-      return "Queued for the next batch.";
+    case "/ach/queue": {
+      last = order("BOB-001");
+      lastRail = "batch";
+      return say(last, await submitPayment(lastRail, last, actor));
+    }
     case "/ach/run": {
       const id = await closeBatch(tenantId, new Date(Date.now() + 1000));
       return id ? `Batch settled: ${await settleBatch(id)} payment(s).` : "Nothing queued.";
@@ -94,18 +124,44 @@ async function page(): Promise<string> {
      ORDER BY created_at DESC LIMIT 20`,
     [tenantId]
   );
-  const button = (action: string, label: string, to?: string) =>
-    `<form method="post" action="${action}">${
-      to ? `<input type="hidden" name="to" value="${to}">` : ""
-    }<button>${label}</button></form>`;
+  const button = (action: string, label: string, fields: Record<string, string> = {}) =>
+    `<form method="post" action="${action}">${Object.entries(fields)
+      .map(([k, v]) => `<input type="hidden" name="${k}" value="${escape(v)}">`)
+      .join("")}<button>${label}</button></form>`;
 
+  const table = (head: string[], body: string[], empty: string) =>
+    body.length
+      ? `<table><tr>${head.map((h) => `<th>${h}</th>`).join("")}</tr>${body.join("")}</table>`
+      : `<p>${empty}</p>`;
+  const cells = (values: unknown[]) => values.map((v) => `<td>${escape(v)}</td>`).join("");
+
+  // A break leaves the list once its resolution is approved.
   const breaks = await getPool().query(
-    `SELECT b.type, coalesce(p.end_to_end_id, 'unknown payment') AS ref, b.detail
-     FROM recon_breaks b LEFT JOIN payments p USING (payment_id)
+    `SELECT b.payment_id, b.type, coalesce(p.end_to_end_id, 'unknown payment') AS ref, b.detail,
+            a.status AS resolution
+     FROM recon_breaks b
+     LEFT JOIN payments p USING (payment_id)
+     LEFT JOIN approval_requests a ON a.tenant_id = $1 AND a.status <> 'rejected'
+       AND a.subject = 'break:' || b.payment_id || ':' || b.type
      WHERE b.status = 'open' AND (p.tenant_id = $1 OR p.payment_id IS NULL)
+       AND NOT EXISTS (SELECT 1 FROM approval_requests d WHERE d.status = 'approved'
+         AND d.subject = 'break:' || b.payment_id || ':' || b.type)
      ORDER BY b.break_id DESC LIMIT 10`,
     [tenantId]
   );
+  const pending = await getPool().query(
+    `SELECT a.request_id, a.kind, a.payload, a.reason, o.name AS maker
+     FROM approval_requests a JOIN operators o ON o.operator_id = a.maker_id
+     WHERE a.tenant_id = $1 AND a.status = 'pending' ORDER BY a.created_at`,
+    [tenantId]
+  );
+  const trail = await getPool().query(
+    `SELECT to_char(l.at, 'HH24:MI:SS') AS at, o.name, l.action, l.subject, l.detail
+     FROM audit_log l JOIN operators o ON o.operator_id = l.actor_id
+     WHERE l.tenant_id = $1 ORDER BY l.audit_id DESC LIMIT 15`,
+    [tenantId]
+  );
+  const acting = operators.find((o) => o.id === actor);
 
   return `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="3">
 <title>LedgerPulse console</title>
@@ -118,32 +174,53 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #ddd;pad
 <p class="${problems.length ? "bad" : "ok"}">${
     problems.length ? escape(problems.join("; ")) : "Books balanced"
   }</p>
-<p>${escape(notice)}</p>
+<p>Acting as <b>${escape(acting?.name)}</b> (${escape(acting?.role)}) · switch to
+${operators.map((o) => button("/act-as", o.name, { name: o.name })).join("")}</p>
+<p><b>${escape(notice)}</b></p>
 <h3>Instant rail</h3>
-${button("/send", "Pay (accepted)", "BOB-001")}${button("/send", "Pay closed account", "CLOSED-002")}${button("/send", "Pay, reply lost", "SILENT-003")}${button("/duplicate", "Resend last request")}${button("/inquire", "Inquire unanswered (10s+)")}
+${button("/send", "Pay (accepted)", { to: "BOB-001" })}${button("/send", "Pay closed account", { to: "CLOSED-002" })}${button("/send", "Pay, reply lost", { to: "SILENT-003" })}${button("/duplicate", "Resend last request")}${button("/inquire", "Inquire unanswered (10s+)")}
+<h3>Limits and fraud rules</h3>
+${button("/send", "Large payment (150)", { to: "BOB-001", amount: "150.00" })}${button("/send", "Over limit (900)", { to: "BOB-001", amount: "900.00" })}${button("/send", "Watch-list payee", { to: "WATCH-007" })}
+<h3>Waiting for approval</h3>
+${table(
+  ["Request", "Why", "By", ""],
+  pending.rows.map((r) => {
+    const what =
+      r.kind === "payment"
+        ? `${r.payload.input.amount} to ${r.payload.input.creditorAccount} (${r.payload.rail})`
+        : `close ${r.payload.type}`;
+    return `<tr>${cells([what, r.reason, r.maker])}<td>${button("/approve", "Approve", { id: r.request_id })}${button("/reject", "Reject", { id: r.request_id })}</td></tr>`;
+  }),
+  "Nothing waiting."
+)}
 <h3>Plant a reconciliation fault</h3>
-${button("/send", "Amount differs", "MISMATCH-004")}${button("/send", "Extra line at Bank B", "GHOST-005")}${button("/send", "Missing at Bank B", "NOSTMT-006")}
+${button("/send", "Amount differs", { to: "MISMATCH-004" })}${button("/send", "Extra line at Bank B", { to: "GHOST-005" })}${button("/send", "Missing at Bank B", { to: "NOSTMT-006" })}
 <h3>Batch rail</h3>
 ${button("/ach/queue", "Queue payment")}${button("/ach/run", "Run batch")}${button("/ach/return", "Return latest")}
 <p>${button("/reset", "New demo accounts")}</p>
 <h3>Reconciliation breaks</h3>
-${
-  breaks.rows.length
-    ? `<table><tr><th>Type</th><th>Reference</th><th>Detail</th></tr>${breaks.rows
-        .map((b) => `<tr><td class="bad">${escape(b.type)}</td><td>${escape(b.ref)}</td><td>${escape(b.detail)}</td></tr>`)
-        .join("")}</table>`
-    : "<p>No open breaks. (Needs the reconciliation service running.)</p>"
-}
+${table(
+  ["Type", "Reference", "Detail", ""],
+  breaks.rows.map(
+    (b) =>
+      `<tr><td class="bad">${escape(b.type)}</td>${cells([b.ref, b.detail])}<td>${
+        b.resolution ? "awaiting approval" : button("/propose", "Propose resolution", { id: b.payment_id, type: b.type })
+      }</td></tr>`
+  ),
+  "No open breaks. (Needs the reconciliation service running.)"
+)}
 <h3>Payments</h3>
-<table><tr><th>Rail</th><th>Reference</th><th>To</th><th>Amount</th><th>Status</th><th>Code</th></tr>
-${rows
-  .map(
-    (r) =>
-      `<tr>${[r.rail, r.end_to_end_id, r.creditor_account, r.amount, r.status, r.code]
-        .map((v) => `<td>${escape(v)}</td>`)
-        .join("")}</tr>`
-  )
-  .join("")}</table>`;
+${table(
+  ["Rail", "Reference", "To", "Amount", "Status", "Code"],
+  rows.map((r) => `<tr>${cells([r.rail, r.end_to_end_id, r.creditor_account, r.amount, r.status, r.code])}</tr>`),
+  "None yet."
+)}
+<h3>Audit trail</h3>
+${table(
+  ["Time (database)", "Who", "Action", "Subject", "Detail"],
+  trail.rows.map((r) => `<tr>${cells([r.at, r.name, r.action, r.subject, r.detail])}</tr>`),
+  "Nothing yet."
+)}`;
 }
 
 function readForm(req: IncomingMessage): Promise<URLSearchParams> {

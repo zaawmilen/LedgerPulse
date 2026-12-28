@@ -20,36 +20,41 @@ export interface AchPayment {
 /** Reserves the money and queues the payment for the next batch. */
 export async function queueAchPayment(input: AchPaymentInput): Promise<AchPayment> {
   if (toScaled(input.amount) === 0n) throw new Error("Amount must be positive");
+  return withTransaction((client) => queueAchPaymentWith(client, input));
+}
 
-  return withTransaction(async (client) => {
-    await lockAccounts(client, [input.debtorAccountId, input.clearingAccountId]);
-    await assertOwnAccounts(client, input);
+/** queueAchPayment inside a transaction the caller already owns. */
+export async function queueAchPaymentWith(
+  client: PoolClient,
+  input: AchPaymentInput
+): Promise<AchPayment> {
+  await lockAccounts(client, [input.debtorAccountId, input.clearingAccountId]);
+  await assertOwnAccounts(client, input);
 
-    const inserted = await client.query(
-      `INSERT INTO ach_payments (tenant_id, end_to_end_id, debtor_account_id,
-         clearing_account_id, creditor_account, amount, currency)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
-       ON CONFLICT (tenant_id, end_to_end_id) DO NOTHING
-       RETURNING payment_id`,
-      [
-        input.tenantId, input.endToEndId, input.debtorAccountId,
-        input.clearingAccountId, input.creditorAccount, input.amount, input.currency,
-      ]
-    );
-    if (inserted.rowCount === 0) return existing(client, input);
+  const inserted = await client.query(
+    `INSERT INTO ach_payments (tenant_id, end_to_end_id, debtor_account_id,
+       clearing_account_id, creditor_account, amount, currency)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
+     ON CONFLICT (tenant_id, end_to_end_id) DO NOTHING
+     RETURNING payment_id`,
+    [
+      input.tenantId, input.endToEndId, input.debtorAccountId,
+      input.clearingAccountId, input.creditorAccount, input.amount, input.currency,
+    ]
+  );
+  if (inserted.rowCount === 0) return existing(client, input);
 
-    const paymentId: string = inserted.rows[0].payment_id;
-    const hold = await createHoldWith(client, {
-      accountId: input.debtorAccountId,
-      amount: input.amount,
-      reference: paymentId,
-    });
-    await client.query(`UPDATE ach_payments SET hold_id = $2 WHERE payment_id = $1`, [
-      paymentId,
-      hold.holdId,
-    ]);
-    return { paymentId, status: "queued" };
+  const paymentId: string = inserted.rows[0].payment_id;
+  const hold = await createHoldWith(client, {
+    accountId: input.debtorAccountId,
+    amount: input.amount,
+    reference: paymentId,
   });
+  await client.query(`UPDATE ach_payments SET hold_id = $2 WHERE payment_id = $1`, [
+    paymentId,
+    hold.holdId,
+  ]);
+  return { paymentId, status: "queued" };
 }
 
 /** Puts every payment queued up to the cut-off into one batch. Later ones wait
