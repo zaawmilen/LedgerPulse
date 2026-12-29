@@ -1,6 +1,9 @@
 // A small local operator console. Run publisher, bank-b and settle beside it.
 import { createServer, IncomingMessage } from "http";
-import { createOperator, decide, Outcome, proposeResolution, Rail, submitPayment } from "../src/controls/service";
+import { explain } from "../src/assistant/explain";
+import { gatherFacts, Subject } from "../src/assistant/facts";
+import { modelFromEnv } from "../src/assistant/model";
+import { audit, createOperator, decide, Outcome, proposeResolution, Rail, submitPayment } from "../src/controls/service";
 import { getPool } from "../src/db/pool";
 import { checkBooks } from "../src/ledger/checkBooks";
 import { getBalance } from "../src/ledger/getBalance";
@@ -17,6 +20,7 @@ let debtor = "";
 let clearing = "";
 let last: InstantPaymentInput | undefined;
 let notice = "Ready.";
+let advice: { about: string; explanation: string; action: string; evidence: string } | undefined;
 let operators: { id: string; name: string; role: string }[] = [];
 let actor = "";
 let lastRail: Rail = "instant";
@@ -30,6 +34,7 @@ async function reset(): Promise<void> {
   clearing = await createAccount(tenantId);
   await fundAccount(tenantId, debtor, "1000.00");
   last = undefined;
+  advice = undefined;
   operators = [];
   for (const [name, role] of [["Alice", "approver"], ["Bob", "approver"], ["Carol", "operator"]] as const) {
     operators.push({ id: await createOperator(tenantId, name, role), name, role });
@@ -80,6 +85,28 @@ async function act(path: string, form: URLSearchParams): Promise<string> {
       await proposeResolution(tenantId, form.get("id") ?? "", form.get("type") ?? "",
         "Confirmed with Bank B", actor);
       return "Resolution proposed. A different approver must decide.";
+    case "/explain": {
+      const type = form.get("type");
+      const id = form.get("id") ?? "";
+      const subject: Subject =
+        type === "break"
+          ? { type, paymentId: id, breakType: form.get("breakType") ?? "" }
+          : type === "approval"
+            ? { type, requestId: id }
+            : { type: "payment", rail: form.get("rail") === "batch" ? "batch" : "instant", endToEndId: id };
+      advice = undefined;
+      try {
+        const facts = await gatherFacts(tenantId, subject);
+        const s = await explain(modelFromEnv(), facts);
+        const about = form.get("about") ?? id;
+        advice = { about, explanation: s.explanation, action: s.action,
+          evidence: s.evidence.map((n) => `${n} = ${facts[n]}`).join(" · ") };
+        await audit(getPool(), tenantId, actor, "asked assistant", about, `suggested ${s.action}`);
+        return "The assistant made a suggestion. You decide what to do.";
+      } catch (err) {
+        return `No suggestion: ${(err as Error).message}`;
+      }
+    }
     case "/inquire": {
       const n = await inquireStuckPayments(tenantId);
       return `Asked Bank B about ${n} unanswered payment(s).`;
@@ -168,6 +195,7 @@ async function page(): Promise<string> {
 <style>body{font:15px system-ui;max-width:860px;margin:24px auto;padding:0 12px}
 form{display:inline-block;margin:0 6px 6px 0}button{padding:6px 12px;cursor:pointer}
 table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #ddd;padding:6px;text-align:left}
+.advice{background:#f3f6fb;border-left:4px solid #3b6fd4;padding:2px 14px;margin:12px 0}
 .ok{color:#176b2c}.bad{color:#b00020}</style>
 <h1>LedgerPulse operator console</h1>
 <p>Posted <b>${balance.posted}</b> · Held <b>${balance.held}</b> · Available <b>${balance.available}</b> USD</p>
@@ -177,6 +205,13 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #ddd;pad
 <p>Acting as <b>${escape(acting?.name)}</b> (${escape(acting?.role)}) · switch to
 ${operators.map((o) => button("/act-as", o.name, { name: o.name })).join("")}</p>
 <p><b>${escape(notice)}</b></p>
+${
+  advice
+    ? `<div class="advice"><h3>Assistant (suggestion only): ${escape(advice.about)}</h3>
+<p>${escape(advice.explanation)}</p><p>Suggested next step: <b>${escape(advice.action)}</b></p>
+<p><small>Based on: ${escape(advice.evidence)}</small></p></div>`
+    : ""
+}
 <h3>Instant rail</h3>
 ${button("/send", "Pay (accepted)", { to: "BOB-001" })}${button("/send", "Pay closed account", { to: "CLOSED-002" })}${button("/send", "Pay, reply lost", { to: "SILENT-003" })}${button("/duplicate", "Resend last request")}${button("/inquire", "Inquire unanswered (10s+)")}
 <h3>Limits and fraud rules</h3>
@@ -189,7 +224,7 @@ ${table(
       r.kind === "payment"
         ? `${r.payload.input.amount} to ${r.payload.input.creditorAccount} (${r.payload.rail})`
         : `close ${r.payload.type}`;
-    return `<tr>${cells([what, r.reason, r.maker])}<td>${button("/approve", "Approve", { id: r.request_id })}${button("/reject", "Reject", { id: r.request_id })}</td></tr>`;
+    return `<tr>${cells([what, r.reason, r.maker])}<td>${button("/approve", "Approve", { id: r.request_id })}${button("/reject", "Reject", { id: r.request_id })}${button("/explain", "Explain", { type: "approval", id: r.request_id, about: what })}</td></tr>`;
   }),
   "Nothing waiting."
 )}
@@ -205,14 +240,18 @@ ${table(
     (b) =>
       `<tr><td class="bad">${escape(b.type)}</td>${cells([b.ref, b.detail])}<td>${
         b.resolution ? "awaiting approval" : button("/propose", "Propose resolution", { id: b.payment_id, type: b.type })
-      }</td></tr>`
+      }${button("/explain", "Explain", { type: "break", id: b.payment_id, breakType: b.type, about: `${b.type} ${b.ref}` })}</td></tr>`
   ),
   "No open breaks. (Needs the reconciliation service running.)"
 )}
 <h3>Payments</h3>
 ${table(
-  ["Rail", "Reference", "To", "Amount", "Status", "Code"],
-  rows.map((r) => `<tr>${cells([r.rail, r.end_to_end_id, r.creditor_account, r.amount, r.status, r.code])}</tr>`),
+  ["Rail", "Reference", "To", "Amount", "Status", "Code", ""],
+  rows.map((r) => `<tr>${cells([r.rail, r.end_to_end_id, r.creditor_account, r.amount, r.status, r.code])}<td>${
+    ["completed", "settled"].includes(r.status)
+      ? ""
+      : button("/explain", "Explain", { type: "payment", rail: r.rail, id: r.end_to_end_id, about: r.end_to_end_id })
+  }</td></tr>`),
   "None yet."
 )}
 <h3>Audit trail</h3>

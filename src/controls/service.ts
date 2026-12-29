@@ -226,7 +226,7 @@ function samePayment(
   );
 }
 
-async function audit(
+export async function audit(
   db: PoolClient | ReturnType<typeof getPool>,
   tenantId: string,
   actorId: string,
