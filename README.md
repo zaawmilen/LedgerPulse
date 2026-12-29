@@ -1,102 +1,83 @@
 # LedgerPulse
 
-A multi-tenant financial infrastructure simulator that demonstrates
-financial correctness under concurrency, retries, asynchronous delivery,
-service failures, and duplicate events.
+A payments simulator that shows how money stays correct when requests are
+repeated, replies are lost, processes crash and two banks' records disagree.
 
-> **Core thesis:** Can a financial system preserve correct money state when
-> requests are retried, transactions race, workers crash, events are
-> duplicated, and external delivery fails?
+It is a learning and portfolio project with a fictional bank. It is not
+production software and is not affiliated with any real institution.
 
-This is a portfolio project, not a production payments system — see
-[Scope](#scope) below.
+## What it does
 
-## Status
-
-Week 1 (Ledger Foundation) in progress. See [Roadmap](#roadmap).
-
-- [x] PostgreSQL schema for tenants, accounts, immutable ledger, holds
-- [x] Atomic, balanced double-entry transaction posting
-- [x] Balance derivation (no stored balance column)
-- [x] Hold creation with pessimistic locking (I4)
-- [x] Invariant test: every posted transaction is balanced (I1)
-- [x] Concurrency test: simultaneous holds cannot overspend (I4)
-- [ ] Idempotency middleware
-- [ ] Escrow state machine
-- [ ] Transactional outbox + Kafka
-- [ ] Webhooks + reconciliation engine
-- [ ] Operational dashboard, observability, load testing
-
-## Financial invariants
-
-These are non-negotiable and enforced by the database, the application
-layer, or both — not by convention:
-
-| ID | Invariant |
-|----|-----------|
-| I1 | Every POSTED transaction has Σ debits = Σ credits |
-| I2 | Posted ledger entries cannot be updated or deleted |
-| I3 | Available balance cannot become negative |
-| I4 | A hold cannot exceed the account's available funds |
-| I5 | A settlement has exactly one financial effect |
-| I6 | Reversals reference an existing posted transaction and create new balanced entries |
-| I7 | Reusing an idempotency key with the same request returns the original result |
-| I8 | Reusing an idempotency key with a different request body is rejected |
-| I9 | Duplicate event delivery cannot produce duplicate financial effects |
-| I10 | Every committed financial operation has an auditable history |
-| I11 | Ledger state can be reconstructed from immutable entries |
+| Area | What you can see |
+|------|------------------|
+| Ledger | Double-entry, immutable entries, holds, no overdrafts |
+| Events | Transactional outbox, Kafka, idempotent consumers |
+| Instant rail | Simplified ISO 20022 `pacs.008` / `pacs.002` / `pacs.028` |
+| Batch rail | ACH-style cut-off, settlement and returns |
+| Reconciliation | A Java / Spring Boot service that reports mismatches |
+| Controls | Limits, two fraud rules, maker-checker, audit trail |
+| AI assistant | Explains an exception and suggests a next step |
 
 ## Architecture
 
-Modular monolith with asynchronous workers, not a microservice fleet
-(ADR-010, to be written). PostgreSQL owns financial correctness. Redis (planned) supports
-non-authoritative coordination only. Kafka (planned) transports durable
-domain events via the transactional outbox pattern.
-
+```mermaid
+flowchart LR
+  C[Operator console] --> K[Controls] --> R[Payment rails] --> L[(PostgreSQL ledger)]
+  L --> O[Outbox publisher] --> Q[[Kafka]]
+  Q <--> B[Bank B simulator]
+  Q --> S[Settlement] --> L
+  Q --> J[Reconciliation, Java] --> D[(Breaks)]
+  C -. read-only facts .-> A[AI assistant]
 ```
-API Gateway → Ledger Core → Escrow Core → Settlement/Payout →
-  Outbox Publisher → Kafka → Webhook Worker / Reconciliation Worker
-```
 
-Architecture decisions are recorded in [docs/adr](docs/adr):
-- [ADR-002: Immutable double-entry ledger model](docs/adr/0002-immutable-double-entry-ledger.md)
-- [ADR-004: Concurrency control and isolation strategy](docs/adr/0004-concurrency-control.md)
+## Three decisions worth discussing
 
-## Getting started
+1. **A timeout is not a failure.** If Bank B does not answer, the money stays
+   held and the system asks again. Releasing it could pay twice.
+2. **The books are corrected by new entries, never by edits.** The database
+   refuses updates and deletes on the ledger and the audit log.
+3. **The AI cannot act.** It gets a few facts read in a read-only transaction,
+   without account ids, names or references. Its answer is checked: a known
+   action, real evidence and no invented amounts. A person decides.
 
-Requires Node 20+ and PostgreSQL 16.
+## Run it
+
+Needs Node 20+ and Docker.
 
 ```bash
 npm install
-
-# Start Postgres (or point DATABASE_URL at an existing instance)
-docker compose -f infra/docker/docker-compose.yml up -d
-
-# Run migrations against dev and test databases
-DATABASE_URL=postgres://postgres:postgres@localhost:5432/ledgerpulse_dev npm run migrate
-DATABASE_URL=postgres://postgres:postgres@localhost:5432/ledgerpulse_test npm run migrate
-
-# Run the test suite (needs ledgerpulse_test to exist)
-DATABASE_URL=postgres://postgres:postgres@localhost:5432/ledgerpulse_test npm test
+docker compose -f infra/docker/docker-compose.yml --profile recon up -d --build
+export DATABASE_URL=postgres://postgres:postgres@localhost:5432/ledgerpulse_dev
+npm run migrate
+npm run publisher &
+npm run bank-b &
+npm run settle &
+npm run console          # http://127.0.0.1:3100
 ```
 
-## Scope
+Tests need a `ledgerpulse_test` database: create it, then run
+`npm run migrate && npm test` with `DATABASE_URL` pointing to it.
 
-**Building:** multi-tenancy/RBAC, immutable double-entry ledger, holds,
-idempotency, escrow/settlement lifecycle, reversals, transactional outbox,
-Kafka consumers with retry/DLQ, webhook delivery, a reconciliation engine,
-failure injection, an operational dashboard, and concurrency/invariant/load
-testing.
+### The assistant (optional)
 
-**Explicitly not building in v1:** real banking integration, full KYC/AML,
-production fraud ML, Kubernetes, a large microservice fleet, complex FX
-market integration, a mobile app, or an elaborate frontend. A smaller
-system with provable invariants beats a larger one with decorative
-complexity.
+Set `ANTHROPIC_API_KEY` for the hosted model, or `LLM_PROVIDER=ollama` and
+`OLLAMA_MODEL` for a local one. Never commit a key.
 
-## Roadmap
+```bash
+npm run eval:assistant   # ten cases against the real model
+```
 
-8-week plan — see [docs/architecture](docs/architecture) for the full
-breakdown. Weeks 2–8: concurrency & correctness, idempotency & escrow,
-settlement & payouts, outbox & Kafka, webhooks & reconciliation,
-reliability & performance, productization & portfolio polish.
+The checks confirm that an answer is well-formed and grounded, not that its
+reasoning is right. The evaluation measures the chosen action only.
+
+## Where it differs from a real bank
+
+- No login: operators are simulated.
+- Controls apply at the console; demo scripts call the rails directly.
+- Messages are simplified JSON, not ISO 20022 XML or Nacha files.
+- Reconciliation covers the instant rail only.
+- Approving a break resolution records a decision; it does not post a correction.
+- One database and one broker, with no high availability.
+
+Design notes are in [docs/adr](docs/adr). The demo walkthrough is in
+[docs/demo-script.md](docs/demo-script.md).

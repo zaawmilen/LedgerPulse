@@ -15,11 +15,12 @@
     "settle": "node -r ts-node/register/transpile-only scripts/settle.ts",
     "console": "node -r ts-node/register/transpile-only scripts/console.ts",
     "drills": "node --test --require ts-node/register/transpile-only test/drills.test.ts",
+    "eval:assistant": "node -r ts-node/register/transpile-only scripts/eval-assistant.ts",
     "demo:ach": "node -r ts-node/register/transpile-only scripts/demo-ach.ts",
     "demo:instant": "node -r ts-node/register/transpile-only scripts/demo-instant.ts",
     "build": "tsc -p tsconfig.json",
     "migrate": "node -r ts-node/register/transpile-only scripts/migrate.ts",
-    "test": "node --test --require ts-node/register/transpile-only test/invariant.test.ts test/concurrency.test.ts test/outbox.test.ts test/instant.test.ts test/ach.test.ts test/drills.test.ts test/statement.test.ts test/controls.test.ts",
+    "test": "node --test --require ts-node/register/transpile-only test/invariant.test.ts test/concurrency.test.ts test/outbox.test.ts test/instant.test.ts test/ach.test.ts test/drills.test.ts test/statement.test.ts test/controls.test.ts test/assistant.test.ts",
     "test:invariant": "node --test --require ts-node/register/transpile-only test/invariant.test.ts",
     "test:concurrency": "node --test --require ts-node/register/transpile-only test/concurrency.test.ts",
     "lint": "tsc -p tsconfig.json --noEmit"
